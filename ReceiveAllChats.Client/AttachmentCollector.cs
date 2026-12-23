@@ -23,7 +23,22 @@ internal static class AttachmentCollector
 
     public static bool HasPendingAttachments(SocialNetwork socialNetwork) =>
         socialNetwork.Dialogues.Any(d =>
-            d.Type != EMessageType.GlobalChat && (d.AttachmentsNew > 0 || d.HasMessagesWithRewards));
+            d.Type != EMessageType.GlobalChat
+            && (d.AttachmentsNew > 0 || d.HasMessagesWithRewards || HasCollectableMessage(d)));
+    private static bool HasCollectableMessage(UpdatableChatDialogue dialogue)
+    {
+        var messages = dialogue.ChatMessages;
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var message = messages[i];
+            if (message.Items?.Stash.Grid.ContainedItems.Count > 0 && message.DisplayRewardStatus)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
     public static void EnsureCompleteDialogueList(SocialNetwork socialNetwork)
     {
         if (socialNetwork.FullyRead

@@ -34,17 +34,14 @@ internal sealed class ReceiveAllButtonVisibilityPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod() =>
             AccessTools.Method(typeof(ChatMessageSendBlock), nameof(ChatMessageSendBlock.LastMessageUpdatedHandler));
-
         [PatchPostfix]
         private static void Postfix(
             ChatMessageSendBlock __instance,
-            SocialNetwork ___socialNetwork,
-            DefaultUIButton ____receiveAllButton,
             KeyValuePair<UpdatableChatDialogue, DialogueChatMessage> dialogue)
         {
             if (dialogue.Value.HasRewards)
             {
-                Apply(__instance, ___socialNetwork, ____receiveAllButton);
+                __instance.enabled = true;
             }
         }
     }

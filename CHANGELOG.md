@@ -2,6 +2,21 @@
 
 All notable changes to ReceiveAllChats are documented here.
 
+## [2.0.3] - 2026-12-23
+
+The "Receive All" button now appears right away when mail with items arrives
+while the messenger is open. The optional server mod is unchanged apart from its
+version number.
+
+### Fixed
+
+- Without UI Fixes, the "Receive All" button stayed hidden when mail with items
+  arrived in the very chat that was open in the messenger. Switching to
+  another chat did not bring it back either.
+- Mail with items for a chat that was already in the list but not selected did
+  not bring the "Receive All" button back while the messenger was open, with or
+  without UI Fixes. It only appeared after clicking on a chat.
+
 ## [2.0.2] - 2026-12-23
 
 SPT 4.1.7 changed how the server sends the chat list: in pages of 30, newest
