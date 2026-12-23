@@ -1,5 +1,6 @@
 using ChatShared;
 using Comfort.Common;
+using EFT.UI;
 using ReceiveAllChats.Shared;
 using System;
 using System.Collections.Generic;
@@ -15,9 +16,26 @@ internal static class AttachmentCollector
 {
     private const string ServerAggregationRoute = ReceiveAllChatsProtocol.GetAllAttachmentsRoute;
 
+    private static readonly TimeSpan ListRetryDelay = TimeSpan.FromSeconds(30);
+
+    private static SocialNetwork _listRequestedFor;
+    private static DateTime _listRetryAfter;
+
     public static bool HasPendingAttachments(SocialNetwork socialNetwork) =>
         socialNetwork.Dialogues.Any(d =>
             d.Type != EMessageType.GlobalChat && (d.AttachmentsNew > 0 || d.HasMessagesWithRewards));
+    public static void EnsureCompleteDialogueList(SocialNetwork socialNetwork)
+    {
+        if (socialNetwork.FullyRead
+            || (ReferenceEquals(_listRequestedFor, socialNetwork) && DateTime.UtcNow < _listRetryAfter))
+        {
+            return;
+        }
+
+        _listRequestedFor = socialNetwork;
+        _listRetryAfter = DateTime.UtcNow + ListRetryDelay;
+        _ = LoadCompleteDialogueList(socialNetwork);
+    }
 
     public static async Task<DialogueChatMessage[]> CollectAllMessages(SocialNetwork socialNetwork)
     {
@@ -39,17 +57,10 @@ internal static class AttachmentCollector
         }
 
         Plugin.LogDebug("Server aggregation unavailable; falling back to dialogue-list scanning.");
-        if (!socialNetwork.FullyRead)
+
+        if (!socialNetwork.FullyRead && !await LoadCompleteDialogueList(socialNetwork))
         {
-            var beforeCount = socialNetwork.Dialogues.Count();
-            if (await RequestNextDialoguePage(socialNetwork))
-            {
-                Plugin.LogDebug($"Refreshed dialogue list. before={beforeCount}, after={socialNetwork.Dialogues.Count()}, fullyRead={socialNetwork.FullyRead}, updating={socialNetwork.MessageListUpdating}");
-            }
-            else
-            {
-                Plugin.LogWarning("ReceiveAllChats: timed out while refreshing the dialogue list; scanning currently loaded dialogues.");
-            }
+            Plugin.LogWarning("ReceiveAllChats: the complete dialogue list could not be loaded; scanning currently loaded dialogues.");
         }
         var dialogues = socialNetwork.Dialogues
             .Where(d => d.Type != EMessageType.GlobalChat)
@@ -214,12 +225,60 @@ internal static class AttachmentCollector
 
         return null;
     }
-
-    private static async Task<bool> RequestNextDialoguePage(SocialNetwork socialNetwork)
+    private static async Task<bool> LoadCompleteDialogueList(SocialNetwork socialNetwork)
     {
+        var beforeCount = socialNetwork.Dialogues.Count();
         var tcs = new TaskCompletionSource<bool>();
-        socialNetwork.UpdateDialogueList(() => tcs.TrySetResult(true));
-        return await Task.WhenAny(tcs.Task, Task.Delay(Plugin.TimeoutMilliseconds)) == tcs.Task;
+        try
+        {
+            socialNetwork._session.ChatGetDialogList(int.MaxValue, 0, new Callback<ChatRoomInformation[]>(result =>
+            {
+                try
+                {
+                    if (result.Succeed && result.Value != null)
+                    {
+                        foreach (var room in result.Value.OrderBy(room => room.pinned))
+                        {
+                            socialNetwork.CreateDialogue(room);
+                        }
+                        socialNetwork.FullyRead = true;
+                        tcs.TrySetResult(true);
+                        RedrawAfterListLoad(socialNetwork);
+                        return;
+                    }
+
+                    Plugin.LogDebug($"Dialogue list request failed. error={result.Error}");
+                }
+                catch (Exception exception)
+                {
+                    Plugin.LogWarning($"ReceiveAllChats: could not apply the dialogue list: {exception}");
+                }
+
+                tcs.TrySetResult(false);
+            }));
+        }
+        catch (Exception exception)
+        {
+            Plugin.LogWarning($"ReceiveAllChats: could not request the dialogue list: {exception}");
+            return false;
+        }
+
+        if (await Task.WhenAny(tcs.Task, Task.Delay(Plugin.TimeoutMilliseconds)) != tcs.Task)
+        {
+            Plugin.LogDebug("Dialogue list request timed out.");
+            return false;
+        }
+
+        Plugin.LogDebug($"Loaded the complete dialogue list. success={tcs.Task.Result}, before={beforeCount}, after={socialNetwork.Dialogues.Count()}");
+        return tcs.Task.Result;
+    }
+    private static void RedrawAfterListLoad(SocialNetwork socialNetwork)
+    {
+        socialNetwork.SelectedDialogue?.OnDialogueAttachmentsChanged.Invoke();
+        if (MonoBehaviourSingleton<PreloaderUI>.Instantiated)
+        {
+            MonoBehaviourSingleton<PreloaderUI>.Instance.MenuTaskBar.SetNewMessagesCount();
+        }
     }
 
     private static async Task<DialogueChatMessage[]> FetchDialogAttachments(SocialNetwork socialNetwork, UpdatableChatDialogue dialogue)

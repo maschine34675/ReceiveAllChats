@@ -63,7 +63,6 @@ public class Plugin : BaseUnityPlugin
 
         try
         {
-            new DialogueListUpdatingPatch().Enable();
             new ReceiveAllFromAllChatsPatch().Enable();
             new ReceiveAllButtonVisibilityPatch().Enable();
             new ReceiveAllButtonVisibilityPatch.OnGlobalMessagePatch().Enable();

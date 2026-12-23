@@ -2,6 +2,23 @@
 
 All notable changes to ReceiveAllChats are documented here.
 
+## [2.0.2] - 2026-12-23
+
+SPT 4.1.7 changed how the server sends the chat list: in pages of 30, newest
+first, instead of everything at once. The game never asks for the second page,
+so with more than 30 chats the older ones were missing. Works on every SPT 4.1
+version.
+
+### Fixed
+
+- The "Receive All" button stayed off when only a chat beyond the newest 30
+  still held attachments. The mod now loads the complete chat list once when the
+  messenger is opened, so the older chats are back in the messenger as well.
+- Without the optional server mod, "Receive All" collected from the newest 60
+  chats at most and left the rest out.
+- Without the server mod, "Receive All" no longer jumps to another chat while it
+  is collecting.
+
 ## [2.0.1] - 2026-08-21
 
 ### Fixed
