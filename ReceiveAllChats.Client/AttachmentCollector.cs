@@ -9,6 +9,10 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using EFT;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using SPTushonka.Common.Http;
+using SPTushonka.Reflection.Il2Cpp;
+using System.Text.Json;
 
 namespace ReceiveAllChats;
 
@@ -42,7 +46,7 @@ internal static class AttachmentCollector
     public static void EnsureCompleteDialogueList(SocialNetwork socialNetwork)
     {
         if (socialNetwork.FullyRead
-            || (ReferenceEquals(_listRequestedFor, socialNetwork) && DateTime.UtcNow < _listRetryAfter))
+            || (Equals(_listRequestedFor, socialNetwork) && DateTime.UtcNow < _listRetryAfter))
         {
             return;
         }
@@ -56,7 +60,7 @@ internal static class AttachmentCollector
     {
         if (socialNetwork == null)
         {
-            Plugin.LogWarning("ReceiveAllChats: social network was null while collecting attachments.");
+            Plugin.LogWarning("The social network was null while collecting attachments.");
             return Array.Empty<DialogueChatMessage>();
         }
 
@@ -75,7 +79,7 @@ internal static class AttachmentCollector
 
         if (!socialNetwork.FullyRead && !await LoadCompleteDialogueList(socialNetwork))
         {
-            Plugin.LogWarning("ReceiveAllChats: the complete dialogue list could not be loaded; scanning currently loaded dialogues.");
+            Plugin.LogWarning("The complete dialogue list could not be loaded; scanning currently loaded dialogues.");
         }
         var dialogues = socialNetwork.Dialogues
             .Where(d => d.Type != EMessageType.GlobalChat)
@@ -149,51 +153,49 @@ internal static class AttachmentCollector
             return null;
         }
 
+        try
+        {
+            var request = RequestAllAttachments(session);
+            if (await Task.WhenAny(request, Task.Delay(Plugin.TimeoutMilliseconds)) != request)
+            {
+                Plugin.LogWarning("The server aggregation request timed out; falling back to dialogue-list scanning.");
+                return null;
+            }
+
+            return await request;
+        }
+        catch (Exception exception)
+        {
+            Plugin.LogDebug($"Server aggregation request failed (server mod missing?). error={exception.Message}");
+            return null;
+        }
+    }
+    private static async Task<bool> IsServerModInstalled()
+    {
+        using var answer = JsonDocument.Parse(await RequestHandler.GetJsonAsync("/launcher/v2/mods"));
+        return answer.RootElement.GetProperty("Response").EnumerateObject()
+            .Any(mod => mod.Value.GetProperty("ModGuid").GetString() == ReceiveAllChatsProtocol.ModGuid);
+    }
+    private static async Task<DialogueChatMessage[]> RequestAllAttachments(ClientBackendSession session)
+    {
+        if (!await IsServerModInstalled())
+        {
+            Plugin.LogDebug("The server mod is not installed.");
+            return null;
+        }
+
+        var parameters = new Il2CppSystem.Collections.Generic.Dictionary<string, string>();
+        parameters.Add("dialogId", "all");
         var request = new SendRequest
         {
             Url = session._backendUrls.Messaging + ServerAggregationRoute,
-            Params = new DialogRequestParams<string>("all"),
+            Params = parameters,
             Retries = SendRequest.NoRetries,
             HandlingMode = ERequestHandlingMode.Ignore,
         };
 
-        var tcs = new TaskCompletionSource<DialogueChatMessage[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            var requestTask = session.method_5(request, new Callback<ChatMessagesList>(result =>
-            {
-                if (!result.Succeed)
-                {
-                    Plugin.LogDebug($"Server aggregation request failed (server mod missing?). error={result.Error}");
-                    tcs.TrySetResult(null);
-                    return;
-                }
-
-                tcs.TrySetResult(result.Value?.messages ?? Array.Empty<DialogueChatMessage>());
-            }));
-            _ = requestTask.ContinueWith(task =>
-            {
-                if (task.IsFaulted)
-                {
-                    Plugin.LogDebug($"Server aggregation request faulted. error={task.Exception?.GetBaseException().Message}");
-                }
-
-                tcs.TrySetResult(null);
-            }, TaskContinuationOptions.NotOnRanToCompletion);
-        }
-        catch (Exception exception)
-        {
-            Plugin.LogDebug($"Server aggregation request threw. error={exception.Message}");
-            return null;
-        }
-
-        if (await Task.WhenAny(tcs.Task, Task.Delay(Plugin.TimeoutMilliseconds)) != tcs.Task)
-        {
-            Plugin.LogWarning("ReceiveAllChats: server aggregation request timed out; falling back to dialogue-list scanning.");
-            return null;
-        }
-
-        return tcs.Task.Result;
+        var list = await session.Send<ChatMessagesList>(request).AsManaged();
+        return list?.messages?.ToArray() ?? Array.Empty<DialogueChatMessage>();
     }
 
     private static void ApplyServerResult(SocialNetwork socialNetwork, DialogueChatMessage[] messages)
@@ -243,49 +245,62 @@ internal static class AttachmentCollector
     private static async Task<bool> LoadCompleteDialogueList(SocialNetwork socialNetwork)
     {
         var beforeCount = socialNetwork.Dialogues.Count();
-        var tcs = new TaskCompletionSource<bool>();
-        try
-        {
-            socialNetwork._session.ChatGetDialogList(int.MaxValue, 0, new Callback<ChatRoomInformation[]>(result =>
-            {
-                try
-                {
-                    if (result.Succeed && result.Value != null)
-                    {
-                        foreach (var room in result.Value.OrderBy(room => room.pinned))
-                        {
-                            socialNetwork.CreateDialogue(room);
-                        }
-                        socialNetwork.FullyRead = true;
-                        tcs.TrySetResult(true);
-                        RedrawAfterListLoad(socialNetwork);
-                        return;
-                    }
-
-                    Plugin.LogDebug($"Dialogue list request failed. error={result.Error}");
-                }
-                catch (Exception exception)
-                {
-                    Plugin.LogWarning($"ReceiveAllChats: could not apply the dialogue list: {exception}");
-                }
-
-                tcs.TrySetResult(false);
-            }));
-        }
-        catch (Exception exception)
-        {
-            Plugin.LogWarning($"ReceiveAllChats: could not request the dialogue list: {exception}");
-            return false;
-        }
-
-        if (await Task.WhenAny(tcs.Task, Task.Delay(Plugin.TimeoutMilliseconds)) != tcs.Task)
+        var load = RequestAndApplyDialogueList(socialNetwork);
+        if (await Task.WhenAny(load, Task.Delay(Plugin.TimeoutMilliseconds)) != load)
         {
             Plugin.LogDebug("Dialogue list request timed out.");
             return false;
         }
 
-        Plugin.LogDebug($"Loaded the complete dialogue list. success={tcs.Task.Result}, before={beforeCount}, after={socialNetwork.Dialogues.Count()}");
-        return tcs.Task.Result;
+        Plugin.LogDebug($"Loaded the complete dialogue list. success={load.Result}, before={beforeCount}, after={socialNetwork.Dialogues.Count()}");
+        return load.Result;
+    }
+
+    private static async Task<bool> RequestAndApplyDialogueList(SocialNetwork socialNetwork)
+    {
+        var holdsPaging = !socialNetwork.MessageListUpdating;
+        if (holdsPaging)
+        {
+            socialNetwork.MessageListUpdating = true;
+        }
+        try
+        {
+            var rooms = await RequestDialogueList(socialNetwork);
+            if (rooms == null)
+            {
+                return false;
+            }
+            foreach (var room in rooms.OrderBy(room => room.pinned))
+            {
+                socialNetwork.CreateDialogue(room);
+            }
+            socialNetwork.FullyRead = true;
+            RedrawAfterListLoad(socialNetwork);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Plugin.LogWarning($"Could not load the dialogue list: {exception}");
+            return false;
+        }
+        finally
+        {
+            if (holdsPaging)
+            {
+                socialNetwork.MessageListUpdating = false;
+            }
+        }
+    }
+    private static async Task<IEnumerable<ChatRoomInformation>> RequestDialogueList(SocialNetwork socialNetwork)
+    {
+        var result = await socialNetwork._session.ChatGetDialogList(int.MaxValue, 0).AsManaged();
+        if (result.Succeed && result.Value != null)
+        {
+            return result.Value;
+        }
+
+        Plugin.LogDebug($"Dialogue list request failed. error={result.Error}");
+        return null;
     }
     private static void RedrawAfterListLoad(SocialNetwork socialNetwork)
     {
@@ -300,11 +315,11 @@ internal static class AttachmentCollector
     {
         var dialogId = dialogue._id;
         var tcs = new TaskCompletionSource<DialogueChatMessage[]>();
-        socialNetwork.AllAttachmentsFromDialog(dialogId, messages => tcs.TrySetResult(messages ?? Array.Empty<DialogueChatMessage>()));
+        socialNetwork.AllAttachmentsFromDialog(dialogId, new Action<Il2CppReferenceArray<DialogueChatMessage>>(messages => tcs.TrySetResult(messages?.ToArray() ?? Array.Empty<DialogueChatMessage>())));
         var completed = await Task.WhenAny(tcs.Task, Task.Delay(Plugin.TimeoutMilliseconds)) == tcs.Task;
         if (!completed)
         {
-            Plugin.LogWarning($"ReceiveAllChats: timed out fetching attachments. id={dialogId}, type={dialogue.Type}, attachmentsNew={dialogue.AttachmentsNew}, hasRewardsMarker={dialogue.HasMessagesWithRewards}");
+            Plugin.LogWarning($"Timed out fetching attachments. id={dialogId}, type={dialogue.Type}, attachmentsNew={dialogue.AttachmentsNew}, hasRewardsMarker={dialogue.HasMessagesWithRewards}");
             return null;
         }
 

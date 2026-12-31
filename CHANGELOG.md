@@ -2,6 +2,25 @@
 
 All notable changes to ReceiveAllChats are documented here.
 
+## [3.0.0] - 2026-12-31
+
+### Forge version notes
+
+- This version is for SPT 5.0. It does not run on older SPT versions; on SPT 4.1 stay on 2.0.3.
+- The mod works as before: "Receive All" collects the attachments from all chats instead of only the selected one.
+- The setting names are unchanged. SPT 5.0 is a new install, so to keep your settings copy `BepInEx/config/com.maschine.ReceiveAllChats.cfg` from your SPT 4.1 folder.
+- The server mod is still optional. If you use it, install the one from this zip on your SPT 5.0 server. The one from 2.0.3 is for SPT 4.1 only.
+- Not tested on SPT 5.0 yet: co-op with Fika.
+
+### Changed
+
+- Ported to SPT 5.0 (EFT on IL2CPP). The SPT 4.1 build was removed.
+- On SPT 5.0 the mod asks the server whether the server mod is installed before
+  it uses its route. SPT 5.0 answers an unknown route with an HTTP error, and
+  the game then shows an error window that only lets you quit.
+- The F12 settings have readable names and a sensible order.
+- Log messages no longer repeat the mod name.
+
 ## [2.0.3] - 2026-12-23
 
 The "Receive All" button now appears right away when mail with items arrives

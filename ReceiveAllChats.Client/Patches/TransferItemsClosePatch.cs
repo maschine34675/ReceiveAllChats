@@ -2,7 +2,9 @@ using ChatShared;
 using EFT.UI;
 using EFT.UI.Chat;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -13,25 +15,32 @@ namespace ReceiveAllChats.Patches;
 
 internal sealed class TransferItemsClosePatch : ModulePatch
 {
-    private static FieldInfo _dialogueViewDialogueField;
-
-    protected override MethodBase GetTargetMethod()
-    {
-        _dialogueViewDialogueField = AccessTools.Field(typeof(DialogueView), "_dialogue");
-        return AccessTools.DeclaredMethod(typeof(TransferItemsScreen), nameof(TransferItemsScreen.Close));
-    }
+    protected override MethodBase GetTargetMethod() =>
+        AccessTools.DeclaredMethod(typeof(TransferItemsScreen), nameof(TransferItemsScreen.Close));
 
     [HarmonyPriority(Priority.Last)]
     [PatchPostfix]
-    private static async void Postfix(IEnumerable<DialogueChatMessage> ____messages, ItemUiContext ____itemUiContext)
+    private static async void Postfix(TransferItemsScreen __instance)
     {
-        if (____messages == null || !____messages.Any())
+        try
+        {
+            await UpdateCounters(GameFields.MessagesOf(__instance), GameFields.ItemUiContextOf(__instance));
+        }
+        catch (Exception exception)
+        {
+            Plugin.Log.LogError($"Failed to update the attachment counters after a transfer: {exception}");
+        }
+    }
+
+    private static async Task UpdateCounters(IEnumerable<DialogueChatMessage> messages, ItemUiContext itemUiContext)
+    {
+        if (messages == null || !messages.Any())
         {
             return;
         }
 
-        var socialNetwork = ____itemUiContext.Session.SocialNetwork;
-        var transferredMessages = ____messages.ToList();
+        var socialNetwork = itemUiContext.Session.SocialNetwork;
+        var transferredMessages = messages.ToList();
         var snapshot = ReceiveAllFromAllChatsPatch.LastCollectedMessages;
         var snapshotIds = snapshot == null ? null : new HashSet<string>(snapshot.Select(message => message._id));
         var isOwnTransfer = snapshotIds != null && transferredMessages.All(message => snapshotIds.Contains(message._id));
@@ -52,7 +61,7 @@ internal sealed class TransferItemsClosePatch : ModulePatch
 
         var messagesByDialogue = mappedMessages
             .Where(entry => entry.Dialogue != null)
-            .GroupBy(entry => entry.Dialogue)
+            .GroupBy(entry => entry.Dialogue._id)
             .ToList();
 
         Plugin.LogDebug($"TransferItemsScreen closed. transferred={transferredMessages.Count}, ownTransfer={isOwnTransfer}, countedMessages={mappedMessages.Count}, mappedDialogues={messagesByDialogue.Count}");
@@ -62,19 +71,16 @@ internal sealed class TransferItemsClosePatch : ModulePatch
             return;
         }
 
-        await ____itemUiContext.ClientSession.FlushOperationQueue();
+        await itemUiContext.ClientSession.FlushOperationQueue().AsManaged();
         await Task.Yield();
 
-        var dialoguesContainerField = AccessTools.Field(typeof(ChatScreen), "_dialoguesContainer");
         var chatScreen = MonoBehaviourSingleton<CommonUI>.Instance?.ChatScreen;
-        var dialoguesContainer = chatScreen == null
-            ? null
-            : dialoguesContainerField.GetValue(chatScreen) as DialoguesContainer;
-        DialogueView[] dialogueViews = dialoguesContainer?.GetComponentsInChildren<DialogueView>();
+        var dialoguesContainer = chatScreen == null ? null : chatScreen._dialoguesContainer;
+        var dialogueViews = dialoguesContainer == null ? null : dialoguesContainer.GetComponentsInChildren<DialogueView>();
 
         foreach (var group in messagesByDialogue)
         {
-            var dialogue = group.Key;
+            var dialogue = group.First().Dialogue;
             var remaining = group.Count(entry => entry.Message.DisplayRewardStatus);
 
             dialogue.AttachmentsNew = remaining;
@@ -88,8 +94,7 @@ internal sealed class TransferItemsClosePatch : ModulePatch
                 continue;
             }
 
-            var dialogueView = dialogueViews.FirstOrDefault(view =>
-                _dialogueViewDialogueField.GetValue(view) == dialogue);
+            var dialogueView = dialogueViews.FirstOrDefault(view => GameFields.DialogueOf(view)?._id == dialogue._id);
 
             if (dialogueView != null)
             {

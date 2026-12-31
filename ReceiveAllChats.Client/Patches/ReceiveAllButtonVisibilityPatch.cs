@@ -1,43 +1,28 @@
 using EFT.UI;
 using EFT.UI.Chat;
 using HarmonyLib;
-using SPT.Reflection.Patching;
-using System.Collections.Generic;
+using SPTushonka.Reflection.Patching;
 using System.Reflection;
 using EFT;
 using ChatShared;
+using MessageUpdate = Il2CppSystem.Collections.Generic.KeyValuePair<ChatShared.UpdatableChatDialogue, ChatShared.DialogueChatMessage>;
 
 namespace ReceiveAllChats.Patches;
 
 internal sealed class ReceiveAllButtonVisibilityPatch : ModulePatch
 {
-    private static readonly MethodInfo EnableHighlight =
-        AccessTools.Method(typeof(ChatMessageSendBlock), "EnableBlock");
-
-    private static readonly MethodInfo DisableHighlight =
-        AccessTools.Method(typeof(ChatMessageSendBlock), "DisableBlock");
-
-    private static readonly MethodInfo KeepHighlightAlive =
-        AccessTools.Method(typeof(ChatMessageSendBlock), "CalculateEndStorageTime");
-
     protected override MethodBase GetTargetMethod() =>
-        AccessTools.Method(typeof(ChatMessageSendBlock), "UpdateRewards");
+        AccessTools.Method(typeof(ChatMessageSendBlock), nameof(ChatMessageSendBlock.UpdateRewards));
 
     [PatchPostfix]
-    private static void Postfix(
-        ChatMessageSendBlock __instance,
-        SocialNetwork ___socialNetwork,
-        DefaultUIButton ____receiveAllButton) =>
-        Apply(__instance, ___socialNetwork, ____receiveAllButton);
+    private static void Postfix(ChatMessageSendBlock __instance) => Apply(__instance);
 
     internal sealed class OnGlobalMessagePatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod() =>
             AccessTools.Method(typeof(ChatMessageSendBlock), nameof(ChatMessageSendBlock.LastMessageUpdatedHandler));
         [PatchPostfix]
-        private static void Postfix(
-            ChatMessageSendBlock __instance,
-            KeyValuePair<UpdatableChatDialogue, DialogueChatMessage> dialogue)
+        private static void Postfix(ChatMessageSendBlock __instance, MessageUpdate dialogue)
         {
             if (dialogue.Value.HasRewards)
             {
@@ -52,18 +37,13 @@ internal sealed class ReceiveAllButtonVisibilityPatch : ModulePatch
             AccessTools.Method(typeof(ChatMessageSendBlock), nameof(ChatMessageSendBlock.Update));
 
         [PatchPostfix]
-        private static void Postfix(
-            ChatMessageSendBlock __instance,
-            SocialNetwork ___socialNetwork,
-            DefaultUIButton ____receiveAllButton) =>
-            Apply(__instance, ___socialNetwork, ____receiveAllButton);
+        private static void Postfix(ChatMessageSendBlock __instance) => Apply(__instance);
     }
 
-    private static void Apply(
-        ChatMessageSendBlock block,
-        SocialNetwork socialNetwork,
-        DefaultUIButton receiveAllButton)
+    private static void Apply(ChatMessageSendBlock block)
     {
+        var socialNetwork = GameFields.SocialNetworkOf(block);
+        var receiveAllButton = block._receiveAllButton;
         if (socialNetwork == null || receiveAllButton == null)
         {
             return;
@@ -76,12 +56,12 @@ internal sealed class ReceiveAllButtonVisibilityPatch : ModulePatch
 
         if (hasAttachments)
         {
-            KeepHighlightAlive.Invoke(block, new object[] { null });
-            EnableHighlight.Invoke(block, null);
+            block.CalculateEndStorageTime(null);
+            block.EnableBlock();
         }
         else
         {
-            DisableHighlight.Invoke(block, null);
+            block.DisableBlock();
         }
     }
 }

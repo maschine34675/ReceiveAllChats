@@ -1,20 +1,17 @@
 using ChatShared;
 using EFT.UI.Chat;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using UnityEngine;
 using EFT;
 
 namespace ReceiveAllChats.Patches;
 
 internal sealed class ReceiveAllFromAllChatsPatch : ModulePatch
 {
-    private static readonly MethodInfo ProcessMessagesMethod =
-        AccessTools.Method(typeof(ChatScreen), "CG_TransferAll");
-
     private static bool _collecting;
     private static DialogueChatMessage[] _lastCollectedMessages;
 
@@ -26,10 +23,10 @@ internal sealed class ReceiveAllFromAllChatsPatch : ModulePatch
         AccessTools.Method(typeof(ChatScreen), nameof(ChatScreen.TransferAll));
 
     [PatchPrefix]
-    private static bool Prefix(ChatScreen __instance, SocialNetwork ____social)
+    private static bool Prefix(ChatScreen __instance)
     {
         Plugin.LogDebug("Receive-all button clicked.");
-        Collect(__instance, ____social);
+        Collect(__instance, GameFields.SocialNetworkOf(__instance));
         return false;
     }
 
@@ -51,7 +48,7 @@ internal sealed class ReceiveAllFromAllChatsPatch : ModulePatch
             if (messages.Length > 0)
             {
                 Plugin.LogDebug("Opening transfer/reward handling screen.");
-                ProcessMessagesMethod.Invoke(chatScreen, new object[] { messages });
+                OpenRewards(chatScreen, messages);
             }
             else
             {
@@ -60,11 +57,22 @@ internal sealed class ReceiveAllFromAllChatsPatch : ModulePatch
         }
         catch (Exception exception)
         {
-            Debug.LogError($"ReceiveAllChats failed to collect attachments: {exception}");
+            Plugin.Log.LogError($"Failed to collect attachments: {exception}");
         }
         finally
         {
             _collecting = false;
+        }
+    }
+    private static async void OpenRewards(ChatScreen chatScreen, DialogueChatMessage[] messages)
+    {
+        try
+        {
+            await chatScreen.ProcessRewards(messages).AsManaged();
+        }
+        catch (Exception exception)
+        {
+            Plugin.Log.LogError($"Failed to open the collected rewards: {exception}");
         }
     }
 }
